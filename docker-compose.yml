@@ -11,6 +11,10 @@ services:
     environment:
       - PORT=8080
       - TZ=Asia/Shanghai
+      - DATA_DIR=/app/data
+    volumes:
+      # 纸卷召回台账与调度快照：容器重启 / 镜像重建后，已出签记录与已确认更正仍在
+      - boxlabel-data:/app/data
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 5s
@@ -22,3 +26,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  boxlabel-data:

@@ -16,10 +16,14 @@
 // - 策略切换是运行时配置变更，不重启进程、不清空订单；在制订单不受影响。
 
 const { hashString } = require('./util');
+const { RollRegistry } = require('./rolls');
+const { resolveDataDir, readJsonFile, writeJsonAtomic } = require('./store');
+const path = require('path');
 
 const STATION_COUNT = 2;
 const TICK_MS = 50;
 const EVENT_LIMIT = 300;
+const SCHEDULER_STATE_SCHEMA = 'box-label-scheduler-state/v1';
 
 const STATUS = {
   QUEUED: 'queued', // 排队中，未占工位
@@ -35,7 +39,7 @@ const MODE = {
 };
 
 class Scheduler {
-  constructor() {
+  constructor(opts = {}) {
     this.bootedAt = Date.now();
     this.pid = process.pid;
     this.orders = new Map(); // id -> order
@@ -59,9 +63,89 @@ class Scheduler {
       fairnessWaitMs: 7000, // 单张优先下批单老化阈值
     };
     this.lastTickAt = Date.now();
+
+    // 纸卷召回台账（出签即入账、登记/更正原子落盘、重启恢复）
+    this.rolls = opts.rolls || new RollRegistry({
+      dataDir: opts.dataDir || resolveDataDir(),
+      file: opts.rollFile,
+    });
+    this.stateFile = opts.stateFile || path.join(this.rolls.dataDir, 'scheduler-state.json');
+    this._stateDirty = false;
+    this._restoredFromDisk = false;
+    this._restoreState();
+
     this.timer = setInterval(() => this.tick(), TICK_MS);
     // 定时器不应阻止进程退出（HTTP server 本身会保持事件循环）
     if (typeof this.timer.unref === 'function') this.timer.unref();
+    // 每秒兜底落盘一次在制进度（强停后最多重做当前未完成的一张签，已完成签以纸卷台账为准）
+    this.persistTimer = setInterval(() => this.persist(), 1000);
+    if (typeof this.persistTimer.unref === 'function') this.persistTimer.unref();
+  }
+
+  // ---------------------------------------------------------------- 进程状态持久化 / 恢复
+
+  /** 把调度快照原子写入磁盘（与纸卷台账各自一个文件，纸卷签记录先于/同步于节拍入账）。 */
+  persist() {
+    try {
+      const payload = {
+        schema: SCHEDULER_STATE_SCHEMA,
+        savedAt: Date.now(),
+        pid: this.pid,
+        seq: this.seq,
+        eventSeq: this.eventSeq,
+        dispatchSeqCounter: this.dispatchSeqCounter,
+        maxActiveStations: this.maxActiveStations,
+        config: this.config,
+        orders: [...this.orders.values()],
+        stations: this.stations,
+        events: this.events.slice(-EVENT_LIMIT),
+      };
+      writeJsonAtomic(this.stateFile, payload);
+    } catch (err) {
+      console.error('[scheduler] 状态持久化失败：', err.message);
+    }
+  }
+
+  /** 启动时恢复停机前的队列 / 工位 / 事件，使重启后在制批单可继续出签。 */
+  _restoreState() {
+    let data;
+    try {
+      data = readJsonFile(this.stateFile, null);
+    } catch (err) {
+      console.error('[scheduler] 状态恢复读取失败：', err.message);
+      return;
+    }
+    if (!data || data.schema !== SCHEDULER_STATE_SCHEMA) return;
+    try {
+      if (Array.isArray(data.orders)) {
+        for (const o of data.orders) {
+          if (o && o.id && Array.isArray(o.boxNos)) this.orders.set(o.id, o);
+        }
+      }
+      if (Array.isArray(data.stations)) {
+        for (const saved of data.stations) {
+          const st = this.stations.find((s) => s.id === saved.id);
+          if (!st) continue;
+          const boundOrder = saved.orderId && this.orders.has(saved.orderId) ? this.orders.get(saved.orderId) : null;
+          st.orderId = boundOrder ? saved.orderId : null;
+          st.labelIndex = Number(saved.labelIndex) || 0;
+          st.labelWorkMs = Number(saved.labelWorkMs) || 0;
+          st.labelDurationMs = Number(saved.labelDurationMs) || 0;
+          st.labelStartedAt = saved.labelStartedAt || null;
+        }
+      }
+      if (data.config && typeof data.config === 'object') this.config = { ...this.config, ...data.config };
+      this.seq = Number(data.seq) || this.orders.length;
+      this.eventSeq = Number(data.eventSeq) || 0;
+      this.dispatchSeqCounter = Number(data.dispatchSeqCounter) || 0;
+      this.maxActiveStations = Number(data.maxActiveStations) || 0;
+      if (Array.isArray(data.events)) this.events = data.events.slice(-EVENT_LIMIT);
+      this._restoredFromDisk = true;
+      this.lastTickAt = Date.now();
+      console.log(`[scheduler] 已恢复停机前调度状态：${this.orders.size} 笔订单、${this.events.length} 条事件`);
+    } catch (err) {
+      console.error('[scheduler] 状态恢复失败：', err.message);
+    }
   }
 
   // ---------------------------------------------------------------- 事件
@@ -118,6 +202,7 @@ class Scheduler {
       });
       this.pump();
     }
+    this.persist();
     return this.getConfig();
   }
 
@@ -182,6 +267,7 @@ class Scheduler {
       { orderId: id, data: { kind, boxCount: boxNos.length } },
     );
     this.pump();
+    this.persist();
     return order;
   }
 
@@ -308,6 +394,7 @@ class Scheduler {
       { data: { done: o.labels.length, total: o.boxNos.length } },
     );
     this.pump(now);
+    this.persist();
     return o;
   }
 
@@ -327,6 +414,7 @@ class Scheduler {
       orderId: id,
     });
     this.pump(now);
+    this.persist();
     return o;
   }
 
@@ -358,6 +446,7 @@ class Scheduler {
       orderId: id,
     });
     this.pump();
+    this.persist();
     return o;
   }
 
@@ -398,6 +487,20 @@ class Scheduler {
           completedAt: now,
           workMs: Math.round(workMs),
         });
+        // 同一张签立即进入纸卷召回台账并原子落盘：强停后召回明细仍可查
+        try {
+          this.rolls.recordLabel({
+            orderId: o.id,
+            boxNo,
+            stationId: station.id,
+            index,
+            completedAt: now,
+            source: o.source === 'sample' ? 'sample-live' : 'live',
+          });
+        } catch (rollErr) {
+          this.addEvent('error', `纸卷台账记录失败：${rollErr.message}`);
+        }
+        this._stateDirty = true;
         this.addEvent('label', `工位 ${station.id} 出签：${boxNo}（订单 ${o.id}，${o.labels.length}/${o.boxNos.length}）`, {
           orderId: o.id,
           stationId: station.id,
@@ -430,6 +533,10 @@ class Scheduler {
           station.labelStartedAt = now;
         }
       }
+      if (this._stateDirty) {
+        this.persist();
+        this._stateDirty = false;
+      }
     } catch (err) {
       // 引擎异常不能杀掉进程
       this.addEvent('error', `引擎节拍异常：${err.message}`, { data: { stack: err.stack } });
@@ -453,7 +560,10 @@ class Scheduler {
       s.labelStartedAt = null;
     }
     this.config.mode = MODE.FIFO;
-    this.addEvent('reset', '队列已清空，调度恢复为顺序派单（服务进程保持运行）');
+    // 仿真级全量重置：纸卷台账（签记录 / 登记 / 更正）一并清空并落盘
+    this.rolls.resetDomain();
+    this.addEvent('reset', '队列与纸卷台账已清空，调度恢复为顺序派单（服务进程保持运行）');
+    this.persist();
     return this.getConfig();
   }
 
@@ -584,6 +694,23 @@ class Scheduler {
     this.addEvent('sample', '本地样例已载入：SB-B1 正在工位1制签（8 盒已出 4），SB-B2 正在工位2制签（7 盒已出 2）；' +
       'SB-B3 批单与 SB-S1/SB-S2 单张排队。可按引导步骤排查。', { data: { scenario: 'box-label-baseline' } });
 
+    // 把样例中已经出签的历史签同步进纸卷召回台账（三元组可直接作为纸卷首张锚点）
+    const seedLedger = [];
+    for (const o of this.orders.values()) {
+      for (const l of o.labels) {
+        seedLedger.push({
+          orderId: o.id,
+          boxNo: l.boxNo,
+          stationId: l.stationId,
+          index: (l.seq || 1) - 1,
+          completedAt: l.completedAt,
+          source: 'sample',
+        });
+      }
+    }
+    this.rolls.seedLabels(seedLedger);
+    this.persist();
+
     return {
       scenario: 'box-label-baseline',
       loadedAt: now,
@@ -592,6 +719,7 @@ class Scheduler {
       earlierBatchId: 'SB-B3',
       queuedSingleIds: ['SB-S1', 'SB-S2'],
       stationOrders: { 1: 'SB-B1', 2: 'SB-B2' },
+      rollLedgerCount: this.rolls.labels.length,
     };
   }
 
@@ -710,6 +838,23 @@ class Scheduler {
       .map((o) => this.serializeOrder(o, now))
       .sort((a, b) => a.seq - b.seq);
 
+    // 纸卷归属视图（单次同步计算），用于给每张已出签标注所属纸卷、给工位标注当前卷
+    const rollAttribution = this.rolls.attributionMap();
+    const rollKeyToNo = new Map();
+    for (const l of this.rolls.labels) {
+      rollKeyToNo.set(`${l.stationId}|${l.orderId}|${l.boxNo}`, rollAttribution.get(l.id) || null);
+    }
+    for (const o of orders) {
+      for (const l of o.labels) {
+        l.rollNo = rollKeyToNo.get(`${l.stationId}|${o.id}|${l.boxNo}`) ?? null;
+      }
+    }
+    const currentRollByStation = {};
+    for (const sid of [1, 2]) {
+      const chain = this.rolls.chainForStation(sid);
+      currentRollByStation[sid] = chain.length ? chain[chain.length - 1].rollNo : null;
+    }
+
     const stations = this.stations.map((st) => {
       const o = st.orderId ? this.orders.get(st.orderId) : null;
       return {
@@ -719,6 +864,7 @@ class Scheduler {
         orderId: st.orderId,
         orderKind: o ? o.kind : null,
         orderIdShort: o ? o.id : null,
+        currentRollNo: currentRollByStation[st.id] || null,
         labelIndex: st.labelIndex,
         currentBox: o ? o.boxNos[st.labelIndex] || null : null,
         doneLabels: o ? o.labels.length : 0,
@@ -767,6 +913,7 @@ class Scheduler {
       orders,
       events: [...this.events].reverse().slice(0, 160), // 最新在前
       overtakes: this.computeOvertakes(orders),
+      rolls: this.rolls.snapshotLite(),
       summary: {
         totalOrders: orders.length,
         byStatus,
@@ -782,6 +929,8 @@ class Scheduler {
 
   shutdown() {
     clearInterval(this.timer);
+    if (this.persistTimer) clearInterval(this.persistTimer);
+    try { this.persist(); } catch { /* 退出路径忽略 */ }
   }
 }
 

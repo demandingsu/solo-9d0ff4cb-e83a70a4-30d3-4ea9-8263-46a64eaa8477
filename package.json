@@ -7,8 +7,10 @@
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "check": "node --check server/index.js && node --check server/scheduler.js && node --check server/util.js && node --check public/app.js",
-    "e2e": "node test/e2e-check.mjs"
+    "check": "node --check server/index.js && node --check server/scheduler.js && node --check server/rolls.js && node --check server/store.js && node --check server/util.js && node --check public/app.js && node --check public/rolls.js",
+    "e2e": "node test/e2e-check.mjs",
+    "e2e:roll": "node test/roll-recall-check.mjs",
+    "e2e:all": "npm run e2e && npm run e2e:roll"
   },
   "engines": {
     "node": ">=18"

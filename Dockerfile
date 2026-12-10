@@ -9,7 +9,11 @@ COPY public ./public
 
 ENV NODE_ENV=production \
     PORT=8080 \
-    TZ=Asia/Shanghai
+    TZ=Asia/Shanghai \
+    DATA_DIR=/app/data
+
+# 纸卷台账 / 调度快照持久化目录（compose 会挂载命名卷到此处；本机运行默认 ./data）
+RUN mkdir -p /app/data
 
 EXPOSE 8080
 

@@ -145,6 +145,7 @@ function renderStations(d) {
           <div class="station-name">${ICONS.printer}工位 ${st.id} <span class="station-badge">空闲</span></div>
         </div>
         <div class="station-idle-body">空闲，等待调度派单（不会自动增加工位数量）</div>
+        <div class="station-roll-line">纸卷台账当前卷：<b class="${st.currentRollNo ? 'roll-no-value' : 'roll-no-empty'}">${esc(st.currentRollNo || '未登记纸卷')}</b></div>
         <div class="station-meta"><span>固定工位 ${st.id} / 2</span><span>${fmtClock(d.serverTime)}</span></div>
       </div>`;
     }
@@ -162,6 +163,7 @@ function renderStations(d) {
         <span class="kind-tag ${o && o.kind === 'single' ? 'kind-single' : 'kind-batch'}">${o ? o.kindLabel : ''}</span>
         ${o && o.sample ? '<span class="sample-flag">样例</span>' : ''}
       </div>
+      <div class="station-roll-line">纸卷台账当前卷：<b class="${st.currentRollNo ? 'roll-no-value' : 'roll-no-empty'}">${esc(st.currentRollNo || '未登记纸卷')}</b>${st.currentRollNo ? '<span class="roll-continue-hint">新签继续记入该卷，直到登记下一卷首张</span>' : ''}</div>
       <div class="station-current-box">
         <span class="box-label">正在出签</span>
         <span class="box-no">${esc(st.currentBox || '—')}</span>
@@ -361,8 +363,8 @@ function renderDetail(o) {
   const chips = o.boxNos.map((box, i) => {
     const l = emitted.get(box);
     if (l) {
-      return `<span class="label-chip emitted" title="工位${l.stationId} · ${fmtClock(l.startedAt)}→${fmtClock(l.completedAt)} · 有效 ${fmtDur(l.workMs)}">
-        <span class="chip-seq">#${i + 1}</span>✓ ${esc(box)}<span class="chip-st">工${l.stationId}</span></span>`;
+      return `<span class="label-chip emitted" title="工位${l.stationId} · ${fmtClock(l.startedAt)}→${fmtClock(l.completedAt)} · 有效 ${fmtDur(l.workMs)}${l.rollNo ? ` · 归属纸卷 ${l.rollNo}` : ''}">
+        <span class="chip-seq">#${i + 1}</span>✓ ${esc(box)}<span class="chip-st">工${l.stationId}</span>${l.rollNo ? `<span class="chip-roll">${esc(l.rollNo)}</span>` : ''}</span>`;
     }
     if (o.status === 'printing' && o.progress.currentLabel && o.progress.currentLabel.boxNo === box) {
       return `<span class="label-chip current">
@@ -421,6 +423,9 @@ function render() {
   renderIntegrity(d);
   renderOrders(d);
   renderEvents(d);
+  if (window.RollConsole && typeof window.RollConsole.onState === 'function') {
+    try { window.RollConsole.onState(d); } catch (err) { console.error('纸卷排查面板渲染失败：', err); }
+  }
 }
 
 let refreshTimer = null;

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>标本库盒签补打 · 排队排查台</title>
+  <title>标本库盒签补打 · 排队排查台 / 纸卷褪色召回排查</title>
   <link rel="stylesheet" href="/styles.css" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%231d4ed8'/%3E%3Cpath d='M26 28h40l10 10v34a4 4 0 0 1-4 4H26a4 4 0 0 1-4-4V32a4 4 0 0 1 4-4Z' fill='white'/%3E%3Ccircle cx='36' cy='40' r='4' fill='%231d4ed8'/%3E%3Cpath d='M34 54h32M34 64h22' stroke='%231d4ed8' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
 </head>
@@ -19,7 +19,7 @@
         </div>
         <div>
           <h1>标本库集中补打盒签 · 排队排查台</h1>
-          <p class="brand-sub">区分「仍在排队」与「占着工位制签」——等待时长、制签时长、工位占用与越序派单一目了然</p>
+          <p class="brand-sub">区分「仍在排队」与「占着工位制签」；新增纸卷褪色召回：按张归属、两卷同查、分界原子更正、强停重启可恢复</p>
         </div>
       </div>
       <div class="top-status">
@@ -142,6 +142,113 @@
     <!-- 诊断结论 -->
     <section class="diagnosis" id="diagnosis" aria-live="polite"></section>
 
+    <!-- 纸卷褪色召回排查 -->
+    <section class="roll-section" id="rollSection" aria-labelledby="rollSectionTitle">
+      <div class="section-title-row">
+        <h2 id="rollSectionTitle">纸卷褪色召回排查 <span class="muted">（按张归属 · 两卷同查 · 分界原子更正 · 强停重启不丢）</span></h2>
+        <span class="roll-store-badge" id="rollStoreBadge" title="纸卷台账持久化状态">
+          <span class="live-dot"></span><span id="rollStoreText">纸卷台账加载中…</span>
+        </span>
+      </div>
+
+      <div class="roll-grid">
+        <!-- ① 登记纸卷 -->
+        <article class="card roll-register-card">
+          <div class="card-head">
+            <h2>① 登记纸卷 · 指定本卷第一张签</h2>
+            <span class="card-hint">漏记可事后补登</span>
+          </div>
+          <form id="rollRegisterForm" autocomplete="off">
+            <label class="field-label" for="rollNoInput">纸卷号</label>
+            <input id="rollNoInput" type="text" list="rollNoList" placeholder="例如 R-FADE-2026-007" maxlength="64" />
+            <div class="roll-anchor-grid">
+              <div class="roll-field">
+                <label class="field-label" for="rollStationSelect">工位</label>
+                <select id="rollStationSelect">
+                  <option value="1">工位 1</option>
+                  <option value="2">工位 2</option>
+                </select>
+              </div>
+              <div class="roll-field">
+                <label class="field-label" for="rollOrderInput">补打单号</label>
+                <input id="rollOrderInput" type="text" list="orderIdList" placeholder="例如 SB-B1" maxlength="128" />
+              </div>
+              <div class="roll-field">
+                <label class="field-label" for="rollBoxInput">盒号</label>
+                <input id="rollBoxInput" type="text" list="boxNoList" placeholder="例如 A-103" maxlength="64" />
+              </div>
+            </div>
+            <label class="field-label" for="rollNoteInput">备注（可选）</label>
+            <input id="rollNoteInput" type="text" placeholder="如：库房发现褪色卷 / 批号 / 登记人" maxlength="120" />
+            <div class="input-row roll-submit-row">
+              <button type="submit" class="btn btn-accent" id="rollRegisterBtn">登记纸卷，生成归属区间</button>
+            </div>
+            <p class="field-tip">
+              用工位、补打单号、盒号三元组指明<b>这卷印出的第一张签</b>。归属规则：从该首张起，到本工位下一卷首张之前的签都归入本卷；
+              事后补登更早的卷会自动重排区间，按整单召回不会把同单内换纸前后的好签混进来。
+            </p>
+          </form>
+          <div class="anchor-picker">
+            <div class="anchor-picker-head">最近出签记录 · 点击一行回填三元组 <span class="muted" id="anchorPickerCount"></span></div>
+            <div class="anchor-picker-list" id="anchorPickerList"></div>
+          </div>
+        </article>
+
+        <!-- ② 双卷召回查询 -->
+        <article class="card roll-query-card">
+          <div class="card-head">
+            <h2>② 两个纸卷号 · 召回明细同查</h2>
+            <span class="card-hint">逐张看到工位 / 补打单号 / 盒号</span>
+          </div>
+          <form id="rollQueryForm" class="roll-query-form" autocomplete="off">
+            <div class="roll-query-inputs">
+              <div class="roll-field">
+                <label class="field-label" for="recallRollA">纸卷 A</label>
+                <input id="recallRollA" type="text" list="rollNoList" placeholder="褪色纸卷号" maxlength="64" />
+              </div>
+              <div class="roll-query-plus" aria-hidden="true">＋</div>
+              <div class="roll-field">
+                <label class="field-label" for="recallRollB">纸卷 B（相邻 / 对照卷）</label>
+                <input id="recallRollB" type="text" list="rollNoList" placeholder="另一个纸卷号" maxlength="64" />
+              </div>
+              <button type="submit" class="btn btn-primary" id="rollQueryBtn">查询召回明细</button>
+            </div>
+          </form>
+          <div id="recallResults" class="recall-results" aria-live="polite">
+            <div class="empty-state roll-empty">
+              <div class="empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+              </div>
+              <p>填入两个纸卷号后查询；结果按同一个归属版本一次性给出两卷的逐张明细，可直接用于召回核对。</p>
+            </div>
+          </div>
+        </article>
+
+        <!-- ③ 分界更正 -->
+        <article class="card roll-boundary-card">
+          <div class="card-head">
+            <h2>③ 相邻两卷 · 分界更正</h2>
+            <span class="card-hint">原子提交 · 强停安全</span>
+          </div>
+          <div id="chainPanel" class="chain-panel"></div>
+          <div id="correctionEditor" class="correction-editor hidden"></div>
+          <div class="correction-history">
+            <div class="anchor-picker-head">已确认的更正记录 <span class="muted" id="correctionCount"></span></div>
+            <div id="correctionList" class="correction-list"></div>
+          </div>
+          <div class="roll-store-ops">
+            <button type="button" class="btn btn-ghost btn-sm" id="rollScenarioBtn">载入纸卷排查样例</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="rollResetBtn">清空纸卷台账</button>
+          </div>
+          <div class="roll-persist-note" id="rollPersistNote"></div>
+        </article>
+      </div>
+
+      <datalist id="rollNoList"></datalist>
+      <datalist id="orderIdList"></datalist>
+      <datalist id="boxNoList"></datalist>
+    </section>
+
     <!-- 工位 -->
     <section class="stations-section">
       <div class="section-title-row">
@@ -210,5 +317,6 @@
 
   <div class="toast-wrap" id="toastWrap"></div>
   <script src="/app.js"></script>
+  <script src="/rolls.js"></script>
 </body>
 </html>
